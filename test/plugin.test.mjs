@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildCookiesForHost } from "../src/browser.mjs";
+import { buildCookiesForHost, findBrowserExecutable } from "../src/browser.mjs";
 import { create12ZxClient, mergeSetCookies, normalizeOrigins, quotaToUsd } from "../src/client.mjs";
 import * as indexModule from "../src/index.mjs";
 import Zx12Plugin from "../src/index.mjs";
@@ -45,6 +45,13 @@ test("normalizeOrigins and cookie helpers handle dual-site 12ZX domains cleanly"
     buildCookiesForHost(cdpCookies, "api.12zx.net"),
     "shared_sso=sso_1; api_sid=api_99"
   );
+
+  if (process.platform === "win32") {
+    const detected = findBrowserExecutable("win32", process.env);
+    if (detected) {
+      assert.match(detected, /chrome\.exe$/i, "Windows login should prefer Chrome over Edge");
+    }
+  }
 });
 
 test("full daily lifecycle: silent OIDC first_login + daily check-in + strict forward /api/user/exchange redemption", async () => {

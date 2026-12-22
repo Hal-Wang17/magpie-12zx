@@ -14,16 +14,16 @@ export function findBrowserExecutable(platform = process.platform, env = process
 
   const candidates = [];
   if (platform === "win32") {
-    const pf = env.PROGRAMFILES || "C:\\Program Files";
-    const pf86 = env["PROGRAMFILES(X86)"] || "C:\\Program Files (x86)";
+    const pf = env.PROGRAMFILES || env.ProgramFiles || "C:\\Program Files";
+    const pf86 = env["PROGRAMFILES(X86)"] || env["ProgramFiles(x86)"] || "C:\\Program Files (x86)";
     const local = env.LOCALAPPDATA || "";
     candidates.push(
-      path.join(pf, "Microsoft\\Edge\\Application\\msedge.exe"),
-      path.join(pf86, "Microsoft\\Edge\\Application\\msedge.exe"),
-      path.join(local, "Microsoft\\Edge\\Application\\msedge.exe"),
       path.join(pf, "Google\\Chrome\\Application\\chrome.exe"),
       path.join(pf86, "Google\\Chrome\\Application\\chrome.exe"),
       path.join(local, "Google\\Chrome\\Application\\chrome.exe"),
+      path.join(pf, "Microsoft\\Edge\\Application\\msedge.exe"),
+      path.join(pf86, "Microsoft\\Edge\\Application\\msedge.exe"),
+      path.join(local, "Microsoft\\Edge\\Application\\msedge.exe"),
       path.join(pf, "BraveSoftware\\Brave-Browser\\Application\\brave.exe"),
       path.join(local, "BraveSoftware\\Brave-Browser\\Application\\brave.exe")
     );
