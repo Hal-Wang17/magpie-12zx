@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { buildCookiesForHost } from "../src/browser.mjs";
 import { create12ZxClient, mergeSetCookies, normalizeOrigins, quotaToUsd } from "../src/client.mjs";
-import Zx12Plugin, { PROVIDER_ID, ensureActiveRelayTokens } from "../src/index.mjs";
+import * as indexModule from "../src/index.mjs";
+import Zx12Plugin from "../src/index.mjs";
 import { buildModelCatalog, isChatCapableModel } from "../src/models.mjs";
 import { runDailyTasksAndExchange, runExchangeStep } from "../src/tasks.mjs";
 
@@ -290,6 +291,15 @@ test("idempotent pendingExchange reconciliation prevents duplicate spend when pr
   assert.equal(step.units, 80);
 });
 
+test("entry module exports ONLY the plugin factory so Agent2API compat loader never invokes helper functions", () => {
+  const fnExports = Object.entries(indexModule)
+    .filter(([, value]) => typeof value === "function")
+    .map(([name]) => name)
+    .sort();
+  assert.deepEqual(fnExports, ["Zx12Plugin", "default"]);
+  assert.equal(indexModule.Zx12Plugin, indexModule.default);
+});
+
 test("24h public-ledger magpie-auto token auto-rotation deletes expired token and mints fresh sk- key", async () => {
   const nowSec = Math.floor(Date.now() / 1000);
   let deletedIds = [];
@@ -305,55 +315,62 @@ test("24h public-ledger magpie-auto token auto-rotation deletes expired token an
     },
   ];
 
-  const client = create12ZxClient({
-    accessToken: "pat_ok",
-    fetchImpl: async (urlStr, init = {}) => {
-      const u = new URL(urlStr);
-      const method = (init.method || "GET").toUpperCase();
-      if (u.pathname === "/api/token" && method === "GET") {
-        return jsonResp({ success: true, data: tokens });
-      }
-      if (u.pathname === "/api/token/101" && method === "DELETE") {
-        deletedIds.push(101);
-        tokens = [];
-        return jsonResp({ success: true });
-      }
-      if (u.pathname === "/api/token/" && method === "POST") {
-        const body = JSON.parse(init.body);
-        createdBodies.push(body);
-        tokens = [
-          {
-            id: 202,
-            name: "magpie-auto",
-            status: 1,
-            expired_time: nowSec + 86_400,
-            unlimited_quota: true,
-            bound_pool_id: 0,
-          },
-        ];
-        return jsonResp({ success: true });
-      }
-      if (u.pathname === "/api/token/202/key" && method === "POST") {
-        return jsonResp({ success: true, data: { key: "fresh24hkeyabcdef" } });
-      }
-      throw new Error(`Unexpected ${method} ${urlStr}`);
-    },
-  });
+  const mockFetch = async (urlStr, init = {}) => {
+    const u = new URL(urlStr);
+    const method = (init.method || "GET").toUpperCase();
+    if (u.pathname === "/api/status") {
+      return jsonResp({ success: true, data: { platform_ledger: "public", quota_per_unit: 500_000 } });
+    }
+    if (u.pathname === "/api/user/self") {
+      return jsonResp({ success: true, data: { id: 9, username: "rotator", role: 1, quota: 1_000_000, used_quota: 0 } });
+    }
+    if (u.pathname === "/api/token" && method === "GET") {
+      return jsonResp({ success: true, data: tokens });
+    }
+    if (u.pathname === "/api/token/101" && method === "DELETE") {
+      deletedIds.push(101);
+      tokens = [];
+      return jsonResp({ success: true });
+    }
+    if (u.pathname === "/api/token/" && method === "POST") {
+      const body = JSON.parse(init.body);
+      createdBodies.push(body);
+      tokens = [
+        {
+          id: 202,
+          name: "magpie-auto",
+          status: 1,
+          expired_time: nowSec + 86_400,
+          unlimited_quota: true,
+          bound_pool_id: 0,
+        },
+      ];
+      return jsonResp({ success: true });
+    }
+    if (u.pathname === "/api/token/202/key" && method === "POST") {
+      return jsonResp({ success: true, data: { key: "fresh24hkeyabcdef" } });
+    }
+    throw new Error(`Unexpected ${method} ${urlStr}`);
+  };
 
-  const res = await ensureActiveRelayTokens({
-    client,
-    user: { id: 9, role: 1 },
-    statusInfo: { platform_ledger: "public" },
-    createKeysOnLogin: true,
-    nowSec,
-  });
+  let persisted = null;
+  const plugin = await Zx12Plugin(
+    { client: { auth: { async set({ body }) { persisted = body; } } } },
+    { fetch: mockFetch, skipModelsDev: true }
+  );
+  const rotated = await plugin.auth.action(
+    async () => ({ accessToken: "pat_ok", metadata: { userId: "9" } }),
+    null,
+    { id: "rotate-api-key" }
+  );
 
+  assert.match(rotated.message, /已同步有效模型密钥/);
   assert.deepEqual(deletedIds, [101]);
   assert.equal(createdBodies.length, 1);
   assert.equal(createdBodies[0].expired_time, 0); // public ordinary user passes 0 -> server sets +24h
   assert.equal(createdBodies[0].unlimited_quota, true);
-  assert.equal(res.primaryKey, "sk-fresh24hkeyabcdef");
-  assert.equal(res.primaryExpiry, nowSec + 86_400);
+  assert.equal(persisted.key, "sk-fresh24hkeyabcdef");
+  assert.equal(persisted.primaryExpiry, nowSec + 86_400);
 });
 
 test("Agent2API plugin integration: authorize, models, usage windows, checkin, and loader fetch rotation", async () => {
@@ -489,7 +506,7 @@ test("Agent2API plugin integration: authorize, models, usage windows, checkin, a
     }
   );
 
-  assert.equal(plugin.provider.id, PROVIDER_ID);
+  assert.equal(plugin.provider.id, "12zx");
   assert.ok(plugin.auth.icon.startsWith("data:image/png;base64,"));
 
   const cfg = {};

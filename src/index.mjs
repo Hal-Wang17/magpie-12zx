@@ -13,8 +13,8 @@ import {
 import { PRICING_FALLBACK, buildModelCatalog, loadModelsDevIndex } from "./models.mjs";
 import { beijingDateKey, runDailyTasksAndExchange, runExchangeStep } from "./tasks.mjs";
 
-export const PROVIDER_ID = "12zx";
-export const DISPLAY_NAME = "12ZX";
+const PROVIDER_ID = "12zx";
+const DISPLAY_NAME = "12ZX";
 const ICON = `data:image/png;base64,${readFileSync(
   new URL("../assets/logo.png", import.meta.url)
 ).toString("base64")}`;
@@ -33,7 +33,7 @@ function ensureSkKey(raw) {
   return clean.startsWith("sk-") ? clean : "";
 }
 
-export function hasPanelSession(auth) {
+function hasPanelSession(auth) {
   if (!auth || typeof auth !== "object") return false;
   return Boolean(auth.apiCookie || auth.mainCookie || auth.accessToken);
 }
@@ -73,7 +73,7 @@ function normalizePools(groupsRaw = {}) {
   return pools;
 }
 
-export async function ensureActiveRelayTokens({
+async function ensureActiveRelayTokens({
   client,
   user = null,
   statusInfo = null,
@@ -81,7 +81,8 @@ export async function ensureActiveRelayTokens({
   cachedTokens = {},
   nowSec = Math.floor(Date.now() / 1000),
 } = {}) {
-  let tokens = await client.listTokens();
+  const rawTokens = await client?.listTokens?.();
+  let tokens = Array.isArray(rawTokens) ? rawTokens : [];
   const isPublicLedger = String(statusInfo?.platform_ledger || "public") === "public";
   const userRole = Number(user?.role ?? 1);
   const isPublicOrdinaryUser = isPublicLedger && userRole < 10;
@@ -94,7 +95,8 @@ export async function ensureActiveRelayTokens({
     for (const expTok of expiredAutoTokens) {
       await client.deleteToken(expTok.id).catch(() => null);
     }
-    tokens = await client.listTokens().catch(() => tokens.filter((t) => !isTokenExpired(t, nowSec)));
+    const refreshed = await client.listTokens().catch(() => null);
+    tokens = Array.isArray(refreshed) ? refreshed : tokens.filter((t) => !isTokenExpired(t, nowSec));
   }
 
   let activeTokens = tokens.filter((t) => isTokenActive(t, nowSec));
@@ -108,7 +110,8 @@ export async function ensureActiveRelayTokens({
         remainQuota: 0,
         expiredTime: isPublicOrdinaryUser ? 0 : -1,
       });
-      tokens = await client.listTokens();
+      const createdList = await client.listTokens().catch(() => []);
+      tokens = Array.isArray(createdList) ? createdList : [];
       activeTokens = tokens.filter((t) => isTokenActive(t, nowSec));
     }
   }
