@@ -714,4 +714,13 @@ test("Agent2API plugin integration: authorize, models, usage windows, checkin, a
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ contents: [{ parts: [{ text: "hi" }] }] }),
   });
+
+  // Agent2API optionDefinitions contract: every auth.options[].key must match /^[a-z0-9_-]{1,40}$/
+  const OPTION_KEY_RE = /^[a-z0-9_-]{1,40}$/;
+  assert.ok(Array.isArray(plugin.auth.options) && plugin.auth.options.length === 3);
+  for (const opt of plugin.auth.options) {
+    assert.match(opt.key, OPTION_KEY_RE, `option key "${opt.key}" must be lowercase snake/kebab case`);
+    assert.ok(typeof opt.label === "string" && opt.label.length > 0 && opt.label.length <= 60);
+    assert.equal(opt.default, true);
+  }
 });

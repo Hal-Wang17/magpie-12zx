@@ -228,12 +228,18 @@ function formatExpiryCountdown(expiredTimeSec, nowSec = Math.floor(Date.now() / 
 export const Zx12Plugin = async (input = {}, options = {}) => {
   const fetchImpl = options.fetch ?? input.fetch ?? globalThis.fetch;
 
-  const flag = (key, fallback) =>
-    typeof options[key] === "boolean"
-      ? options[key]
-      : typeof input.magpie?.option === "function"
-      ? Boolean(input.magpie.option(PROVIDER_ID, key) ?? fallback)
-      : fallback;
+  const flag = (key, fallback, legacyKey) => {
+    if (typeof options[key] === "boolean") return options[key];
+    if (legacyKey && typeof options[legacyKey] === "boolean") return options[legacyKey];
+    if (typeof input.magpie?.options === "function") {
+      const all = input.magpie.options(PROVIDER_ID);
+      if (typeof all?.[key] === "boolean") return all[key];
+    }
+    if (typeof input.magpie?.option === "function") {
+      return input.magpie.option(PROVIDER_ID, key) === true;
+    }
+    return fallback;
+  };
 
   const defaultOrigins = normalizeOrigins({
     baseURL: options.baseUrl ?? options.apiOrigin ?? DEFAULT_API_ORIGIN,
@@ -343,7 +349,7 @@ export const Zx12Plugin = async (input = {}, options = {}) => {
             user: apiUser,
             statusInfo,
             pools: groupsRaw ? pools : null,
-            createKeysOnLogin: flag("createKeysOnLogin", true),
+            createKeysOnLogin: flag("create_keys_on_login", true, "createKeysOnLogin"),
             repairStalePool: true,
           }).catch(() => ({
             primaryKey: "",
@@ -356,10 +362,10 @@ export const Zx12Plugin = async (input = {}, options = {}) => {
       let pendingExchange = null;
       let lastExchangeSummary = "";
       let lastDailyDate = "";
-      if (flag("autoDailyTasks", true)) {
+      if (flag("auto_daily_tasks", true, "autoDailyTasks")) {
         const taskRes = await runDailyTasksAndExchange({
           client,
-          autoExchangeToBalance: flag("autoExchangeToBalance", true),
+          autoExchangeToBalance: flag("auto_exchange_to_balance", true, "autoExchangeToBalance"),
           pendingExchange: null,
           onSavePending: async (p) => {
             pendingExchange = p;
@@ -433,7 +439,7 @@ export const Zx12Plugin = async (input = {}, options = {}) => {
         user,
         statusInfo,
         pools,
-        createKeysOnLogin: flag("createKeysOnLogin", true),
+        createKeysOnLogin: flag("create_keys_on_login", true, "createKeysOnLogin"),
         repairStalePool,
         cachedTokens: repairStalePool ? {} : (current?.metadata?.tokenCache || {}),
       });
@@ -512,7 +518,7 @@ export const Zx12Plugin = async (input = {}, options = {}) => {
           user,
           statusInfo,
           pools: groupsRaw ? freshPools : null,
-          createKeysOnLogin: flag("createKeysOnLogin", true),
+          createKeysOnLogin: flag("create_keys_on_login", true, "createKeysOnLogin"),
           repairStalePool: true,
           cachedTokens: auth?.metadata?.tokenCache || {},
         }).catch(() => null);
@@ -740,8 +746,8 @@ export const Zx12Plugin = async (input = {}, options = {}) => {
         const checkedInInit = Boolean(growth?.checkin?.checked_in_today);
         const availInit = Math.floor(Number(growth?.available_points || 0));
 
-        const autoTasks = flag("autoDailyTasks", true);
-        const autoExchange = flag("autoExchangeToBalance", true);
+        const autoTasks = flag("auto_daily_tasks", true, "autoDailyTasks");
+        const autoExchange = flag("auto_exchange_to_balance", true, "autoExchangeToBalance");
 
         const shouldRunDailyTasks =
           autoTasks &&
@@ -812,7 +818,7 @@ export const Zx12Plugin = async (input = {}, options = {}) => {
             client,
             user,
             statusInfo,
-            createKeysOnLogin: flag("createKeysOnLogin", true),
+            createKeysOnLogin: flag("create_keys_on_login", true, "createKeysOnLogin"),
             cachedTokens: current?.metadata?.tokenCache || {},
           }).catch(() => null);
           if (tokRes?.primaryKey) {
@@ -931,7 +937,7 @@ export const Zx12Plugin = async (input = {}, options = {}) => {
 
       const res = await runDailyTasksAndExchange({
         client,
-        autoExchangeToBalance: flag("autoExchangeToBalance", true),
+        autoExchangeToBalance: flag("auto_exchange_to_balance", true, "autoExchangeToBalance"),
         pendingExchange: current.pendingExchange || null,
         onSavePending: async (pending) => {
           current = await persistAuth(current, { pendingExchange: pending });
@@ -956,7 +962,7 @@ export const Zx12Plugin = async (input = {}, options = {}) => {
           client,
           user: res.details.user,
           statusInfo,
-          createKeysOnLogin: flag("createKeysOnLogin", true),
+          createKeysOnLogin: flag("create_keys_on_login", true, "createKeysOnLogin"),
           cachedTokens: current?.metadata?.tokenCache || {},
         }).catch(() => null);
 
@@ -1082,7 +1088,7 @@ export const Zx12Plugin = async (input = {}, options = {}) => {
       },
       options: [
         {
-          key: "autoDailyTasks",
+          key: "auto_daily_tasks",
           label: "自动完成每日首次登录与每日签到",
           description:
             "每日通过主站会话与统一登录（OIDC）自动触发「每日首次登录」并完成「每日签到」领取算力。",
@@ -1090,7 +1096,7 @@ export const Zx12Plugin = async (input = {}, options = {}) => {
           placement: "top",
         },
         {
-          key: "autoExchangeToBalance",
+          key: "auto_exchange_to_balance",
           label: "领完算力自动兑换为中转站余额",
           description:
             "自动前往 www.12zx.net/products/exchange 将可用算力按最优比例（1:10）幂等兑换进 api.12zx.net 钱包余额。",
@@ -1098,7 +1104,7 @@ export const Zx12Plugin = async (input = {}, options = {}) => {
           placement: "top",
         },
         {
-          key: "createKeysOnLogin",
+          key: "create_keys_on_login",
           label: "自动创建并轮换 24 小时模型令牌",
           description:
             "当账号无有效令牌或自动创建的 magpie-auto 令牌满 24 小时到期时，自动清理旧令牌并补建新令牌。",
