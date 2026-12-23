@@ -120,6 +120,22 @@ function roundPrice(num) {
   return Math.round(n * 1_000_000) / 1_000_000;
 }
 
+function inferProtocol(modelId) {
+  const id = String(modelId || "").toLowerCase();
+  if (/^claude(?:[-_.]|$)/i.test(id)) return "@ai-sdk/anthropic";
+  if (/^gemini(?:[-_.]|$)/i.test(id)) return "@ai-sdk/google";
+  // api.12zx.net disables /v1/chat/completions; OpenAI/Grok/Codex models use /v1/responses (@ai-sdk/openai)
+  return "@ai-sdk/openai";
+}
+
+function versionedBase(v1Base, version) {
+  const clean = String(v1Base || "").replace(/\/+$/, "");
+  if (clean.endsWith("/v1")) {
+    return `${clean.slice(0, -3)}/${version}`;
+  }
+  return `${clean}/${version}`;
+}
+
 export function buildModelCatalog({
   pricingList = [],
   allowedModelIds = null,
@@ -204,10 +220,16 @@ export function buildModelCatalog({
         ? `${displayBase} [${poolLabel || poolCode}]`
         : displayBase;
 
+    const npm = inferProtocol(upstreamId);
+    const apiUrl =
+      npm === "@ai-sdk/google"
+        ? versionedBase(v1Base, "v1beta")
+        : v1Base;
+
     const entry = {
       id: upstreamId,
       name: displayName,
-      family: refMeta?.family || upstreamId.split("-")[0] || "openai-compatible",
+      family: refMeta?.family || upstreamId.split("-")[0] || "openai",
       attachment: hasVision,
       reasoning: isReasoning,
       tool_call: refMeta?.tool_call !== undefined ? Boolean(refMeta.tool_call) : true,
@@ -222,9 +244,9 @@ export function buildModelCatalog({
         output: ["text"],
       },
       api: {
-        id: upstreamId,
-        url: v1Base,
-        npm: "@ai-sdk/openai-compatible",
+        id: npm === "@ai-sdk/google" ? upstreamId.replace(/^models\//, "") : upstreamId,
+        url: apiUrl,
+        npm,
       },
       ...(apiKey ? { options: { apiKey } } : {}),
     };

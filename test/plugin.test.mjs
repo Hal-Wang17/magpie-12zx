@@ -418,6 +418,22 @@ test("Agent2API plugin integration: authorize, models, usage windows, checkin, a
               cache_write_price: 6.25,
             },
             {
+              model_name: "gpt-6.1-sol",
+              type: "tokens",
+              billing_mode: "token",
+              capabilities: ["chat", "vision_input"],
+              input_price: 2,
+              output_price: 10,
+            },
+            {
+              model_name: "gemini-3.1-pro",
+              type: "tokens",
+              billing_mode: "token",
+              capabilities: ["chat", "vision_input"],
+              input_price: 2,
+              output_price: 12,
+            },
+            {
               model_name: "text-embedding-3-large",
               type: "embedding",
               billing_mode: "token",
@@ -447,7 +463,7 @@ test("Agent2API plugin integration: authorize, models, usage windows, checkin, a
       if (u.pathname === "/api/user/models") {
         return jsonResp({
           success: true,
-          data: { models: ["claude-opus-4-6", "text-embedding-3-large"] },
+          data: { models: ["claude-opus-4-6", "gpt-6.1-sol", "gemini-3.1-pro", "text-embedding-3-large"] },
         });
       }
       if (u.pathname === "/api/token") {
@@ -480,10 +496,21 @@ test("Agent2API plugin integration: authorize, models, usage windows, checkin, a
           },
         });
       }
-      if (u.pathname === "/v1/chat/completions" && method === "POST") {
+      if (u.pathname === "/v1/responses" && method === "POST") {
         const h = new Headers(init.headers);
         chatAuthHeader = h.get("authorization") || "";
-        return jsonResp({ id: "chatcmpl-1", choices: [] });
+        return jsonResp({ id: "resp_1", output: [] });
+      }
+      if (u.pathname === "/v1/messages" && method === "POST") {
+        const h = new Headers(init.headers);
+        assert.equal(h.get("x-api-key"), "sk-livekey501xyz");
+        assert.equal(h.get("anthropic-version"), "2023-06-01");
+        return jsonResp({ id: "msg_1", content: [] });
+      }
+      if (u.pathname === "/v1beta/models/gemini-3.1-pro:streamGenerateContent" && method === "POST") {
+        const h = new Headers(init.headers);
+        assert.equal(h.get("x-goog-api-key"), "sk-livekey501xyz");
+        return jsonResp({ candidates: [] });
       }
     }
 
@@ -539,9 +566,15 @@ test("Agent2API plugin integration: authorize, models, usage windows, checkin, a
 
   const getAuth = async () => storedAuth;
 
-  // Models catalog filters non-chat embeddings and enriches pricing
+  // Models catalog filters non-chat embeddings, assigns native protocols (since /v1/chat/completions is disabled on 12ZX)
   const catalog = await plugin.provider.models(cfg.provider["12zx"], { auth: storedAuth });
   assert.ok(catalog["claude-opus-4-6"]);
+  assert.equal(catalog["claude-opus-4-6"].api.npm, "@ai-sdk/anthropic");
+  assert.equal(catalog["claude-opus-4-6"].api.url, "https://api.12zx.net/v1");
+  assert.equal(catalog["gpt-6.1-sol"].api.npm, "@ai-sdk/openai");
+  assert.equal(catalog["gpt-6.1-sol"].api.url, "https://api.12zx.net/v1");
+  assert.equal(catalog["gemini-3.1-pro"].api.npm, "@ai-sdk/google");
+  assert.equal(catalog["gemini-3.1-pro"].api.url, "https://api.12zx.net/v1beta");
   assert.equal(catalog["text-embedding-3-large"], undefined);
   assert.equal(catalog["claude-opus-4-6"].cost.input, 5);
   assert.equal(catalog["claude-opus-4-6"].cost.output, 25);
@@ -562,12 +595,23 @@ test("Agent2API plugin integration: authorize, models, usage windows, checkin, a
   assert.equal(usageReport.windows[2].aside, true);
   assert.match(usageReport.windows[2].display, /连签12天/);
 
-  // Loader forwards Bearer sk-livekey501xyz cleanly
+  // Loader routes Responses, Anthropic Messages, and Gemini Native with proper auth headers
   const loaded = await plugin.auth.loader(getAuth);
-  await loaded.fetch("https://api.12zx.net/v1/chat/completions", {
+  await loaded.fetch("https://api.12zx.net/v1/responses", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: "gpt-6.1-sol", input: "hi" }),
+  });
+  assert.equal(chatAuthHeader, "Bearer sk-livekey501xyz");
+
+  await loaded.fetch("https://api.12zx.net/v1/messages", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ model: "claude-opus-4-6", messages: [{ role: "user", content: "hi" }] }),
   });
-  assert.equal(chatAuthHeader, "Bearer sk-livekey501xyz");
+  await loaded.fetch("https://api.12zx.net/v1beta/models/gemini-3.1-pro:streamGenerateContent?alt=sse", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ contents: [{ parts: [{ text: "hi" }] }] }),
+  });
 });

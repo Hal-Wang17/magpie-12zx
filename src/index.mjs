@@ -608,8 +608,29 @@ export const Zx12Plugin = async (input = {}, options = {}) => {
           throw new Error("尚未获取到有效的 12ZX 模型密钥（sk-...），请在账号操作中刷新密钥或重新登录");
         }
 
-        headers.set("authorization", `Bearer ${selectedKey}`);
-        return fetchImpl(request ?? url, {
+        const isAnthropic = /\/v1\/messages\/?$/i.test(url.pathname);
+        const isGemini = /\/v1(?:beta)?\/models\/[^/]+:(?:streamGenerateContent|generateContent|countTokens)$/i.test(
+          url.pathname
+        );
+
+        // api.12zx.net disables /v1beta/models/...:generateContent but enables :streamGenerateContent
+        let finalTarget = request ?? url;
+        if (isGemini) {
+          headers.set("x-goog-api-key", selectedKey);
+          if (url.searchParams.get("alt") === "sse") {
+            headers.set("accept", "text/event-stream");
+          }
+        } else if (isAnthropic) {
+          headers.set("x-api-key", selectedKey);
+          headers.set("authorization", `Bearer ${selectedKey}`);
+          if (!headers.has("anthropic-version")) {
+            headers.set("anthropic-version", "2023-06-01");
+          }
+        } else {
+          headers.set("authorization", `Bearer ${selectedKey}`);
+        }
+
+        return fetchImpl(finalTarget, {
           ...init,
           body: bodyRaw,
           headers,
@@ -971,7 +992,7 @@ export const Zx12Plugin = async (input = {}, options = {}) => {
       config.provider[PROVIDER_ID] = {
         ...config.provider[PROVIDER_ID],
         name: DISPLAY_NAME,
-        npm: "@ai-sdk/openai-compatible",
+        npm: "@ai-sdk/openai",
         api: defaultOrigins.v1Base,
         models: declaredModels(),
       };

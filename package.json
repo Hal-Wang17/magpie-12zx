@@ -1,6 +1,6 @@
 {
   "name": "magpie-12zx",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "12ZX (api.12zx.net + www.12zx.net) provider plugin for Magpie and Agent2API with automatic daily first-login, daily check-in, and compute-power to relay balance exchange",
   "type": "module",
   "main": "./src/index.mjs",
