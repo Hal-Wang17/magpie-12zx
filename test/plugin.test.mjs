@@ -4,7 +4,7 @@ import { buildCookiesForHost, findBrowserExecutable } from "../src/browser.mjs";
 import { create12ZxClient, mergeSetCookies, normalizeOrigins, quotaToUsd } from "../src/client.mjs";
 import * as indexModule from "../src/index.mjs";
 import Zx12Plugin from "../src/index.mjs";
-import { buildModelCatalog, isChatCapableModel } from "../src/models.mjs";
+import { PRICING_FALLBACK, buildModelCatalog, isChatCapableModel, resolveMagpiePluginUrl } from "../src/models.mjs";
 import { runDailyTasksAndExchange, runExchangeStep } from "../src/tasks.mjs";
 
 function jsonResp(body, { status = 200, headers = {} } = {}) {
@@ -675,6 +675,22 @@ test("Agent2API plugin integration: authorize, models, usage windows, checkin, a
   assert.equal(catalog["gpt-6.1-sol"].api.url, "https://api.12zx.net/v1");
   assert.equal(catalog["gemini-3.1-pro"].api.npm, "@ai-sdk/google");
   assert.equal(catalog["gemini-3.1-pro"].api.url, "https://api.12zx.net/v1beta");
+  assert.deepEqual(catalog["claude-opus-4-6"].provider, {
+    npm: "@ai-sdk/anthropic",
+    api: "https://api.12zx.net/v1",
+  });
+  assert.deepEqual(catalog["gemini-3.1-pro"].provider, {
+    npm: "@ai-sdk/google",
+    api: "https://api.12zx.net/v1beta",
+  });
+  assert.deepEqual(catalog["gpt-6.1-sol"].provider, {
+    npm: "@ai-sdk/openai",
+    api: "https://api.12zx.net/v1",
+  });
+  assert.equal(cfg.provider["12zx"].models["claude-opus-4-6"].provider.npm, "@ai-sdk/anthropic");
+  assert.equal(cfg.provider["12zx"].models["gemini-3.1-pro"].provider.npm, "@ai-sdk/google");
+  assert.equal(cfg.provider["12zx"].models["gemini-3.1-pro"].provider.api, "https://api.12zx.net/v1beta");
+  assert.equal(cfg.provider["12zx"].models["gpt-5.4"].provider.npm, "@ai-sdk/openai");
   assert.equal(catalog["text-embedding-3-large"], undefined);
   assert.equal(catalog["claude-opus-4-6"].cost.input, 5);
   assert.equal(catalog["claude-opus-4-6"].cost.output, 25);
@@ -723,4 +739,133 @@ test("Agent2API plugin integration: authorize, models, usage windows, checkin, a
     assert.ok(typeof opt.label === "string" && opt.label.length > 0 && opt.label.length <= 60);
     assert.equal(opt.default, true);
   }
+});
+
+test("loader resolves Gemini pool keys from URL model id and rewrites /v1/models to /v1beta/models", async () => {
+  const seen = [];
+  const mockFetch = async (input, init = {}) => {
+    const urlStr = input instanceof Request ? input.url : String(input);
+    const u = new URL(urlStr);
+    const h = new Headers(init.headers);
+    seen.push({
+      url: u,
+      method: init.method,
+      headers: h,
+      body: init.body,
+    });
+    return jsonResp({ candidates: [{ content: { parts: [{ text: "ok" }] } }] });
+  };
+
+  const storedAuth = {
+    type: "api",
+    key: "sk-primary-default",
+    access: "sk-primary-default",
+    metadata: {
+      userId: "zx-pool-test",
+      modelPoolMap: {
+        "gemini-3.1-pro": "11",
+        "google/gemini-3-flash": "12",
+      },
+      byPoolId: {
+        "11": "sk-pool-11-gemini",
+        "12": "sk-pool-12-google",
+      },
+    },
+  };
+
+  const plugin = await Zx12Plugin(
+    { client: { auth: { async set() {} } } },
+    { fetch: mockFetch, skipModelsDev: true }
+  );
+  const loaded = await plugin.auth.loader(async () => storedAuth);
+
+  assert.ok(!("baseURL" in loaded), "loader must omit baseURL so per-model api.url takes effect");
+  assert.equal(loaded.apiKey, "sk-primary-default");
+
+  // 1. Native Gemini body has no `model`; pool key must come from URL model id.
+  await loaded.fetch("https://api.12zx.net/v1beta/models/gemini-3.1-pro:streamGenerateContent?alt=sse", {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: "Bearer caller-key" },
+    body: JSON.stringify({ contents: [{ parts: [{ text: "hello" }] }] }),
+  });
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].url.pathname, "/v1beta/models/gemini-3.1-pro:streamGenerateContent");
+  assert.equal(seen[0].url.searchParams.get("alt"), "sse");
+  assert.equal(seen[0].headers.get("x-goog-api-key"), "sk-pool-11-gemini");
+  assert.equal(seen[0].headers.get("accept"), "text/event-stream");
+  assert.equal(seen[0].headers.get("authorization"), null);
+
+  // 2. Fallback rewrite from /v1/models/... to /v1beta/models/... even when target is a Request object.
+  const req = new Request("https://api.12zx.net/v1/models/gemini-3.1-pro:generateContent", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-goog-api-key": "caller-key" },
+    body: JSON.stringify({ contents: [{ parts: [{ text: "via Request" }] }] }),
+  });
+  await loaded.fetch(req);
+  assert.equal(seen.length, 2);
+  assert.equal(seen[1].url.pathname, "/v1beta/models/gemini-3.1-pro:generateContent");
+  assert.equal(seen[1].method, "POST");
+  assert.equal(seen[1].headers.get("x-goog-api-key"), "sk-pool-11-gemini");
+  assert.equal(seen[1].headers.get("authorization"), null);
+
+  // 3. Model id with a slash (namespace/model) and body without model still resolves pool.
+  await loaded.fetch("https://api.12zx.net/v1/models/google/gemini-3-flash:countTokens", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ contents: [] }),
+  });
+  assert.equal(seen[2].url.pathname, "/v1beta/models/google/gemini-3-flash:countTokens");
+  assert.equal(seen[2].headers.get("x-goog-api-key"), "sk-pool-12-google");
+
+  // 4. Anthropic requests without /v1 are normalized to /v1/messages and still keep Anthropic headers.
+  await loaded.fetch("https://api.12zx.net/messages", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: "claude-sonnet-4-6", messages: [] }),
+  });
+  assert.equal(seen[3].url.pathname, "/v1/messages");
+  assert.equal(seen[3].headers.get("x-api-key"), "sk-primary-default");
+  assert.equal(seen[3].headers.get("anthropic-version"), "2023-06-01");
+});
+
+test("Magpie URL join rule with omitted loader.baseURL lands on family-specific endpoints", () => {
+  const catalog = buildModelCatalog({
+    pricingList: PRICING_FALLBACK,
+    allowedModelIds: ["claude-sonnet-4-6", "gemini-3.1-pro", "gpt-5.4"],
+    v1Base: "https://api.12zx.net/v1",
+  });
+  const providerApi = "https://api.12zx.net/v1";
+
+  const anthropicUrl = resolveMagpiePluginUrl({
+    model: catalog["claude-sonnet-4-6"],
+    providerApi,
+    loaderBaseURL: "",
+    rest: "/v1/messages",
+  });
+  assert.equal(anthropicUrl, "https://api.12zx.net/v1/messages");
+
+  const openaiUrl = resolveMagpiePluginUrl({
+    model: catalog["gpt-5.4"],
+    providerApi,
+    loaderBaseURL: "",
+    rest: "/v1/responses",
+  });
+  assert.equal(openaiUrl, "https://api.12zx.net/v1/responses");
+
+  const googleUrl = resolveMagpiePluginUrl({
+    model: catalog["gemini-3.1-pro"],
+    providerApi,
+    loaderBaseURL: "",
+    rest: "/models/gemini-3.1-pro:streamGenerateContent?alt=sse",
+  });
+  assert.equal(googleUrl, "https://api.12zx.net/v1beta/models/gemini-3.1-pro:streamGenerateContent?alt=sse");
+
+  // Regression check: with the old loader baseURL (/v1), Google path would wrongly become /v1/models/...
+  const wrongIfLoaderBaseSet = resolveMagpiePluginUrl({
+    model: catalog["gemini-3.1-pro"],
+    providerApi,
+    loaderBaseURL: "https://api.12zx.net/v1",
+    rest: "/models/gemini-3.1-pro:streamGenerateContent?alt=sse",
+  });
+  assert.equal(wrongIfLoaderBaseSet, "https://api.12zx.net/v1/models/gemini-3.1-pro:streamGenerateContent?alt=sse");
 });

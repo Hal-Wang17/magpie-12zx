@@ -21,6 +21,7 @@
 3. **Agent2API 账号页余额列状态透出与模型目录补全**
    - 在 Agent2API 账号页 `余额` 列同时展示：`中转站余额`、`算力与兑换`（含剩余算力与最近兑换结果）、`每日任务`（首登状态、连签天数、会员等级）。
    - 自动拉取 `/api/pricing/models` 真实输入/输出/缓存倍率价格并结合 `models.dev` 补全上下文窗口、视觉输入与推理标记，自动过滤非对话模型。
+   - 按模型家族分流原生协议（上游已关闭 `/v1/chat/completions`）：Claude 走 `@ai-sdk/anthropic`（`/v1/messages`），Gemini 走 `@ai-sdk/google`（`/v1beta/models/...`），其余走 `@ai-sdk/openai`（`/v1/responses`）；loader 不写死 `baseURL`，由各模型 `api.url` 生效。
 
 ## 在 Agent2API 中安装
 

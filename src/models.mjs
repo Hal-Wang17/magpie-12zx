@@ -121,11 +121,67 @@ function roundPrice(num) {
 }
 
 function inferProtocol(modelId) {
-  const id = String(modelId || "").toLowerCase();
+  const id = String(modelId || "").toLowerCase().replace(/^models\//, "");
   if (/^claude(?:[-_.]|$)/i.test(id)) return "@ai-sdk/anthropic";
   if (/^gemini(?:[-_.]|$)/i.test(id)) return "@ai-sdk/google";
   // api.12zx.net disables /v1/chat/completions; OpenAI/Grok/Codex models use /v1/responses (@ai-sdk/openai)
   return "@ai-sdk/openai";
+}
+
+// Extract a model id from a Gemini-style request path (/.../models/<id>:<method>),
+// since native Gemini bodies do not carry a top-level `model` field.
+export function modelIdFromUrl(rawUrl) {
+  let pathname = "";
+  try {
+    pathname = new URL(String(rawUrl || ""), "http://localhost").pathname;
+  } catch {
+    return "";
+  }
+  const raw = pathname.match(/\/models\/([^:/]+(?:\/[^:/]+)?):/)?.[1] ?? "";
+  if (!raw) return "";
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+// Look up the bound route pool for a model id, tolerating `models/` prefixes.
+export function lookupPoolId(modelPoolMap, modelId) {
+  if (!modelPoolMap || typeof modelPoolMap !== "object") return undefined;
+  const raw = String(modelId || "").trim();
+  if (!raw) return undefined;
+  const bare = raw.replace(/^models\//, "");
+  for (const key of [raw, bare, `models/${bare}`]) {
+    if (Object.prototype.hasOwnProperty.call(modelPoolMap, key) && modelPoolMap[key] !== undefined) {
+      return modelPoolMap[key];
+    }
+  }
+  return undefined;
+}
+
+// Mirrors Magpie's pluginRequestBase + pluginFetch URL construction
+// (internal/provider/plugins.go) so tests can verify per-model api.url routing.
+export function resolveMagpiePluginUrl({
+  model = {},
+  providerApi = "",
+  loaderBaseURL = "",
+  rest = "",
+} = {}) {
+  const npm = model?.provider?.npm || model?.api?.npm || "";
+  const modelUrl = String(model?.provider?.api || model?.api?.url || "").replace(/\/+$/, "");
+  let base = String(loaderBaseURL || modelUrl || providerApi || "").replace(/\/+$/, "");
+  if (loaderBaseURL && npm === "@ai-sdk/anthropic" && modelUrl.endsWith("/v1") && !base.endsWith("/v1")) {
+    base += "/v1";
+  }
+  if (rest.startsWith("/v1internal:")) {
+    const apiId = String(model?.api?.id || model?.id || "").replace(/^models\//, "");
+    return `${base}/models/${apiId}:streamGenerateContent?alt=sse`;
+  }
+  if (rest.startsWith("/v1/")) {
+    return `${base}${rest.slice(3)}`;
+  }
+  return `${base}${rest}`;
 }
 
 function versionedBase(v1Base, version) {
@@ -248,6 +304,8 @@ export function buildModelCatalog({
         url: apiUrl,
         npm,
       },
+      // Host config hook reads m.provider.npm / m.provider.api; models hook reads m.api.*
+      provider: { npm, api: apiUrl },
       ...(apiKey ? { options: { apiKey } } : {}),
     };
 

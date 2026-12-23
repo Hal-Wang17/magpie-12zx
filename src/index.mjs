@@ -10,7 +10,13 @@ import {
   quotaToUsd,
   sanitizeHeaderValue,
 } from "./client.mjs";
-import { PRICING_FALLBACK, buildModelCatalog, loadModelsDevIndex } from "./models.mjs";
+import {
+  PRICING_FALLBACK,
+  buildModelCatalog,
+  loadModelsDevIndex,
+  lookupPoolId,
+  modelIdFromUrl,
+} from "./models.mjs";
 import { beijingDateKey, runDailyTasksAndExchange, runExchangeStep } from "./tasks.mjs";
 
 const PROVIDER_ID = "12zx";
@@ -606,8 +612,9 @@ export const Zx12Plugin = async (input = {}, options = {}) => {
     if (!initialKey && !hasPanelSession(initial)) return {};
 
     return {
+      // Do not return a fixed baseURL here: each model family declares its own
+      // versioned base (…/v1 or …/v1beta) in model.api.url.
       apiKey: initialKey || "sk-pending-rotation",
-      baseURL: client.v1Base,
       async fetch(target, init = {}) {
         const request = target instanceof Request ? target : undefined;
         const url = new URL(request?.url ?? String(target), `${client.v1Base}/`);
@@ -648,8 +655,12 @@ export const Zx12Plugin = async (input = {}, options = {}) => {
             } catch {}
           }
         }
+        if (!modelId) {
+          modelId = modelIdFromUrl(url);
+        }
 
-        const poolId = modelId ? current?.metadata?.modelPoolMap?.[modelId] : undefined;
+        const modelPoolMap = current?.metadata?.modelPoolMap;
+        const poolId = lookupPoolId(modelPoolMap, modelId);
         const selectedKey =
           (poolId && current?.metadata?.byPoolId?.[poolId]) ||
           ensureSkKey(current?.key ?? current?.access);
@@ -658,11 +669,18 @@ export const Zx12Plugin = async (input = {}, options = {}) => {
           throw new Error("尚未获取到有效的 12ZX 模型密钥（sk-...），请在账号操作中刷新密钥或重新登录");
         }
 
-        const isAnthropic = /\/v1\/messages\/?$/i.test(url.pathname);
-        const isGemini = /\/v1(?:beta)?\/models\/[^/]+:(?:streamGenerateContent|generateContent|countTokens)$/i.test(
-          url.pathname
-        );
-        const finalTarget = request ?? url;
+        const isAnthropic = /\/(?:v1\/)?messages\/?$/i.test(url.pathname);
+        const isGemini =
+          /(?:\/v1(?:beta)?)?\/models\/.+:(?:streamGenerateContent|generateContent|countTokens)$/i.test(
+            url.pathname
+          );
+        const finalUrl = new URL(url);
+        if (isGemini && !finalUrl.pathname.startsWith("/v1beta/")) {
+          finalUrl.pathname = "/v1beta" + finalUrl.pathname.replace(/^\/v1/, "");
+        } else if (isAnthropic && !finalUrl.pathname.startsWith("/v1/")) {
+          finalUrl.pathname = "/v1" + finalUrl.pathname;
+        }
+        headers.delete("content-length");
 
         const sendWithKey = async (keyToUse) => {
           const reqHeaders = new Headers(headers);
@@ -671,7 +689,7 @@ export const Zx12Plugin = async (input = {}, options = {}) => {
           }
           if (isGemini) {
             reqHeaders.set("x-goog-api-key", keyToUse);
-            if (url.searchParams.get("alt") === "sse") {
+            if (finalUrl.searchParams.get("alt") === "sse") {
               reqHeaders.set("accept", "text/event-stream");
             }
           } else if (isAnthropic) {
@@ -683,8 +701,9 @@ export const Zx12Plugin = async (input = {}, options = {}) => {
           } else {
             reqHeaders.set("authorization", `Bearer ${keyToUse}`);
           }
-          return fetchImpl(finalTarget, {
+          return fetchImpl(finalUrl, {
             ...init,
+            ...(init.method || request ? { method: init.method ?? request.method } : {}),
             body: bodyRaw,
             headers: reqHeaders,
             signal: init.signal ?? request?.signal,
