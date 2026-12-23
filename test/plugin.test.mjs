@@ -386,6 +386,106 @@ test("24h public-ledger magpie-auto token auto-rotation deletes expired token an
   assert.equal(persisted.primaryExpiry, nowSec + 86_400);
 });
 
+test("stale route pool (线路组已停用或不存在) automatically switches to dynamic routing and retries request", async () => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  let putBodies = [];
+  let createdDynamic = false;
+  let tokens = [
+    {
+      id: 901,
+      name: "old-bound-key",
+      status: 1,
+      expired_time: nowSec + 72_000,
+      unlimited_quota: true,
+      bound_pool_id: 99, // disabled / deleted pool!
+    },
+  ];
+  let responsesCalls = 0;
+
+  const mockFetch = async (input, init = {}) => {
+    const reqUrl = input instanceof Request ? input.url : String(input);
+    const u = new URL(reqUrl);
+    const method = (init.method || (input instanceof Request ? input.method : "GET")).toUpperCase();
+
+    if (u.pathname === "/api/status") {
+      return jsonResp({ success: true, data: { platform_ledger: "public", quota_per_unit: 500_000 } });
+    }
+    if (u.pathname === "/api/user/self") {
+      return jsonResp({ success: true, data: { id: 7, username: "pooluser", role: 1, quota: 5_000_000, used_quota: 0 } });
+    }
+    if (u.pathname === "/api/user/self/groups") {
+      return jsonResp({
+        success: true,
+        data: { groups: { active_pool: { Id: 5, Code: "active_pool", DisplayName: "主力线路", Ratio: 1 } } },
+      });
+    }
+    if (u.pathname === "/api/token" && method === "GET") {
+      return jsonResp({ success: true, data: tokens });
+    }
+    if (u.pathname === "/api/token/" && method === "POST") {
+      const body = JSON.parse(init.body);
+      assert.equal(body.bound_pool_id, 0);
+      createdDynamic = true;
+      tokens.push({
+        id: 902,
+        name: "magpie-auto",
+        status: 1,
+        expired_time: nowSec + 86_400,
+        unlimited_quota: true,
+        bound_pool_id: 0,
+      });
+      return jsonResp({ success: true });
+    }
+    if (u.pathname === "/api/token" && method === "PUT") {
+      putBodies.push(JSON.parse(init.body));
+      tokens[0].bound_pool_id = 0;
+      return jsonResp({ success: true });
+    }
+    if (u.pathname === "/api/token/902/key" && method === "POST") {
+      return jsonResp({ success: true, data: { key: "dynamic902ok" } });
+    }
+    if (u.pathname === "/v1/responses" && method === "POST") {
+      responsesCalls += 1;
+      const auth = new Headers(init.headers).get("authorization") || "";
+      if (auth === "Bearer sk-stale901") {
+        return jsonResp(
+          { error: { message: "该令牌绑定的线路组已停用或不存在，请重新选择线路组", type: "one_api_error" } },
+          { status: 503 }
+        );
+      }
+      assert.equal(auth, "Bearer sk-dynamic902ok");
+      return jsonResp({ id: "resp_healed", output: [] });
+    }
+    throw new Error(`Unexpected ${method} ${reqUrl}`);
+  };
+
+  let authState = {
+    accessToken: "pat_ok",
+    key: "sk-stale901",
+    access: "sk-stale901",
+    metadata: { userId: "7" },
+  };
+
+  const plugin = await Zx12Plugin(
+    { client: { auth: { async set({ body }) { authState = body; } } } },
+    { fetch: mockFetch, skipModelsDev: true }
+  );
+  const loaded = await plugin.auth.loader(async () => authState);
+  const resp = await loaded.fetch("https://api.12zx.net/v1/responses", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: "gpt-6.1-sol", input: "hello" }),
+  });
+
+  assert.equal(resp.status, 200);
+  const body = await resp.json();
+  assert.equal(body.id, "resp_healed");
+  assert.equal(responsesCalls, 2);
+  assert.equal(createdDynamic, true);
+  assert.equal(putBodies.length, 0);
+  assert.equal(authState.key, "sk-dynamic902ok");
+});
+
 test("Agent2API plugin integration: authorize, models, usage windows, checkin, and loader fetch rotation", async () => {
   const nowSec = Math.floor(Date.now() / 1000);
   let storedAuth = null;

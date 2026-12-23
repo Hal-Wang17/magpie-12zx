@@ -77,7 +77,9 @@ async function ensureActiveRelayTokens({
   client,
   user = null,
   statusInfo = null,
+  pools = null,
   createKeysOnLogin = true,
+  repairStalePool = false,
   cachedTokens = {},
   nowSec = Math.floor(Date.now() / 1000),
 } = {}) {
@@ -86,6 +88,16 @@ async function ensureActiveRelayTokens({
   const isPublicLedger = String(statusInfo?.platform_ledger || "public") === "public";
   const userRole = Number(user?.role ?? 1);
   const isPublicOrdinaryUser = isPublicLedger && userRole < 10;
+
+  const validPoolIds = Array.isArray(pools)
+    ? new Set(pools.map((p) => Number(p?.id || 0)).filter((id) => id > 0))
+    : null;
+  const isPoolValid = (tok) => {
+    const pid = Number(tok?.bound_pool_id || 0);
+    if (pid <= 0) return true; // 0 = 动态路由 (dynamic routing)
+    if (!validPoolIds) return true; // pools list unavailable, cannot judge
+    return validPoolIds.has(pid);
+  };
 
   // Clean up expired magpie-auto* tokens automatically so 24h TTL never clogs the user's list
   const expiredAutoTokens = tokens.filter(
@@ -100,9 +112,14 @@ async function ensureActiveRelayTokens({
   }
 
   let activeTokens = tokens.filter((t) => isTokenActive(t, nowSec));
+  let healthyTokens = activeTokens.filter(isPoolValid);
 
-  if (activeTokens.length === 0 && createKeysOnLogin) {
-    if (!isPublicOrdinaryUser || activeTokens.length < MAX_PUBLIC_ACTIVE_TOKENS) {
+  // If no active token has a valid/dynamic route pool, either mint a dynamic-routing magpie-auto token
+  // or (when at the 3-token public limit or explicitly repairing) rebind the stale token to dynamic routing (bound_pool_id: 0).
+  if (healthyTokens.length === 0) {
+    const canCreateNew =
+      createKeysOnLogin && (!isPublicOrdinaryUser || activeTokens.length < MAX_PUBLIC_ACTIVE_TOKENS);
+    if (canCreateNew) {
       await client.createToken({
         name: "magpie-auto",
         boundPoolId: 0,
@@ -113,10 +130,31 @@ async function ensureActiveRelayTokens({
       const createdList = await client.listTokens().catch(() => []);
       tokens = Array.isArray(createdList) ? createdList : [];
       activeTokens = tokens.filter((t) => isTokenActive(t, nowSec));
+      healthyTokens = activeTokens.filter(isPoolValid);
+    } else if ((repairStalePool || activeTokens.length > 0) && typeof client?.updateTokenPool === "function") {
+      const targetTok =
+        activeTokens.find((t) => /^magpie-auto/i.test(String(t?.name || ""))) || activeTokens[0];
+      if (targetTok && Number(targetTok.bound_pool_id || 0) > 0) {
+        await client.updateTokenPool(targetTok, 0).catch(() => null);
+        const updatedList = await client.listTokens().catch(() => null);
+        if (Array.isArray(updatedList)) {
+          tokens = updatedList;
+          activeTokens = tokens.filter((t) => isTokenActive(t, nowSec));
+          healthyTokens = activeTokens.filter(isPoolValid);
+        }
+      }
     }
   }
 
-  activeTokens.sort((a, b) => {
+  const candidateTokens = healthyTokens.length > 0 ? healthyTokens : activeTokens;
+
+  candidateTokens.sort((a, b) => {
+    const aValid = isPoolValid(a) ? 1 : 0;
+    const bValid = isPoolValid(b) ? 1 : 0;
+    if (aValid !== bValid) return bValid - aValid;
+    const aDynamic = Number(a.bound_pool_id || 0) === 0 ? 1 : 0;
+    const bDynamic = Number(b.bound_pool_id || 0) === 0 ? 1 : 0;
+    if (aDynamic !== bDynamic) return bDynamic - aDynamic;
     const aUnlim = a.unlimited_quota ? 1 : 0;
     const bUnlim = b.unlimited_quota ? 1 : 0;
     if (aUnlim !== bUnlim) return bUnlim - aUnlim;
@@ -131,7 +169,7 @@ async function ensureActiveRelayTokens({
   let primaryKey = "";
   let primaryExpiry = -1;
 
-  for (const tok of activeTokens) {
+  for (const tok of candidateTokens) {
     const poolId = String(Number(tok.bound_pool_id || 0));
     if (resolvedByPoolId[poolId] && primaryKey) continue;
 
@@ -291,27 +329,28 @@ export const Zx12Plugin = async (input = {}, options = {}) => {
     const work = prev.catch(() => {}).then(async () => {
       const statusInfo = await client.apiStatus().catch(() => null);
       const quotaPerUnit = Number(statusInfo?.quota_per_unit || options.quotaPerUnit || QUOTA_PER_USD);
-      const [groupsRaw, tokRes] = await Promise.all([
-        client.apiGroups().catch(() => ({})),
-        explicitKey
-          ? Promise.resolve({
-              primaryKey: explicitKey,
-              primaryExpiry: -1,
-              byPoolId: { "0": explicitKey },
-              tokenCache: {},
-            })
-          : ensureActiveRelayTokens({
-              client,
-              user: apiUser,
-              statusInfo,
-              createKeysOnLogin: flag("createKeysOnLogin", true),
-            }).catch(() => ({
-              primaryKey: "",
-              primaryExpiry: -1,
-              byPoolId: {},
-              tokenCache: {},
-            })),
-      ]);
+      const groupsRaw = await client.apiGroups().catch(() => null);
+      const pools = groupsRaw ? normalizePools(groupsRaw) : [];
+      const tokRes = explicitKey
+        ? {
+            primaryKey: explicitKey,
+            primaryExpiry: -1,
+            byPoolId: { "0": explicitKey },
+            tokenCache: {},
+          }
+        : await ensureActiveRelayTokens({
+            client,
+            user: apiUser,
+            statusInfo,
+            pools: groupsRaw ? pools : null,
+            createKeysOnLogin: flag("createKeysOnLogin", true),
+            repairStalePool: true,
+          }).catch(() => ({
+            primaryKey: "",
+            primaryExpiry: -1,
+            byPoolId: {},
+            tokenCache: {},
+          }));
 
       // Immediately run daily first_login + daily check-in + compute-to-balance redemption on login
       let pendingExchange = null;
@@ -335,7 +374,6 @@ export const Zx12Plugin = async (input = {}, options = {}) => {
       }
 
       const snap = client.getSession();
-      const pools = normalizePools(groupsRaw);
       const displayUser = String(
         apiUser.username || apiUser.display_name || mainUser?.username || `uid-${uid}`
       );
@@ -378,22 +416,26 @@ export const Zx12Plugin = async (input = {}, options = {}) => {
     }
   }
 
-  async function refreshHook(getAuth) {
+  async function refreshHook(getAuth, { repairStalePool = false } = {}) {
     const current = latestAuth(await getAuth());
     if (!current || !hasPanelSession(current)) return undefined;
 
     return withAccountLock(scopeOf(current), async () => {
       const client = createBoundClient(current);
-      const [statusInfo, user] = await Promise.all([
+      const [statusInfo, user, groupsRaw] = await Promise.all([
         client.apiStatus().catch(() => null),
         client.apiSelf(),
+        client.apiGroups().catch(() => null),
       ]);
+      const pools = groupsRaw ? normalizePools(groupsRaw) : null;
       const tokRes = await ensureActiveRelayTokens({
         client,
         user,
         statusInfo,
+        pools,
         createKeysOnLogin: flag("createKeysOnLogin", true),
-        cachedTokens: current?.metadata?.tokenCache || {},
+        repairStalePool,
+        cachedTokens: repairStalePool ? {} : (current?.metadata?.tokenCache || {}),
       });
 
       const snap = client.getSession();
@@ -409,6 +451,7 @@ export const Zx12Plugin = async (input = {}, options = {}) => {
         accessToken: snap.accessToken,
         metadata: {
           ...(current.metadata || {}),
+          ...(pools ? { pools } : {}),
           byPoolId: tokRes.byPoolId,
           tokenCache: tokRes.tokenCache,
         },
@@ -460,18 +503,19 @@ export const Zx12Plugin = async (input = {}, options = {}) => {
         (Number(auth.primaryExpiry) > 0 && Number(auth.primaryExpiry) <= nowSec + TOKEN_RENEW_BUFFER_SEC);
 
       if (user && (tokenNeedsRefresh || pools.length === 0)) {
-        const [groupsRaw, tokRes] = await Promise.all([
-          client.apiGroups().catch(() => ({})),
-          ensureActiveRelayTokens({
-            client,
-            user,
-            statusInfo,
-            createKeysOnLogin: flag("createKeysOnLogin", true),
-            cachedTokens: auth?.metadata?.tokenCache || {},
-          }).catch(() => null),
-        ]);
-        const freshPools = normalizePools(groupsRaw);
+        const groupsRaw = await client.apiGroups().catch(() => null);
+        const freshPools = groupsRaw ? normalizePools(groupsRaw) : [];
         if (freshPools.length > 0) pools = freshPools;
+
+        const tokRes = await ensureActiveRelayTokens({
+          client,
+          user,
+          statusInfo,
+          pools: groupsRaw ? freshPools : null,
+          createKeysOnLogin: flag("createKeysOnLogin", true),
+          repairStalePool: true,
+          cachedTokens: auth?.metadata?.tokenCache || {},
+        }).catch(() => null);
 
         if (tokRes) {
           byPoolId = tokRes.byPoolId;
@@ -612,31 +656,51 @@ export const Zx12Plugin = async (input = {}, options = {}) => {
         const isGemini = /\/v1(?:beta)?\/models\/[^/]+:(?:streamGenerateContent|generateContent|countTokens)$/i.test(
           url.pathname
         );
+        const finalTarget = request ?? url;
 
-        // api.12zx.net disables /v1beta/models/...:generateContent but enables :streamGenerateContent
-        let finalTarget = request ?? url;
-        if (isGemini) {
-          headers.set("x-goog-api-key", selectedKey);
-          if (url.searchParams.get("alt") === "sse") {
-            headers.set("accept", "text/event-stream");
+        const sendWithKey = async (keyToUse) => {
+          const reqHeaders = new Headers(headers);
+          for (const h of ["authorization", "x-api-key", "x-goog-api-key"]) {
+            reqHeaders.delete(h);
           }
-        } else if (isAnthropic) {
-          headers.set("x-api-key", selectedKey);
-          headers.set("authorization", `Bearer ${selectedKey}`);
-          if (!headers.has("anthropic-version")) {
-            headers.set("anthropic-version", "2023-06-01");
+          if (isGemini) {
+            reqHeaders.set("x-goog-api-key", keyToUse);
+            if (url.searchParams.get("alt") === "sse") {
+              reqHeaders.set("accept", "text/event-stream");
+            }
+          } else if (isAnthropic) {
+            reqHeaders.set("x-api-key", keyToUse);
+            reqHeaders.set("authorization", `Bearer ${keyToUse}`);
+            if (!reqHeaders.has("anthropic-version")) {
+              reqHeaders.set("anthropic-version", "2023-06-01");
+            }
+          } else {
+            reqHeaders.set("authorization", `Bearer ${keyToUse}`);
           }
-        } else {
-          headers.set("authorization", `Bearer ${selectedKey}`);
+          return fetchImpl(finalTarget, {
+            ...init,
+            body: bodyRaw,
+            headers: reqHeaders,
+            signal: init.signal ?? request?.signal,
+            redirect: "manual",
+          });
+        };
+
+        const firstResp = await sendWithKey(selectedKey);
+
+        // Self-heal if the selected token was bound to a disabled/deleted route pool (线路组已停用或不存在)
+        if (!firstResp.ok && [400, 403, 503].includes(firstResp.status) && hasPanelSession(current)) {
+          const errText = await firstResp.clone().text().catch(() => "");
+          if (/线路组已停用或不存在|重新选择线路组|pool.*disabled/i.test(errText)) {
+            const repaired = await refreshHook(getAuth, { repairStalePool: true }).catch(() => null);
+            const repairedKey = ensureSkKey(repaired?.key ?? repaired?.access);
+            if (repairedKey) {
+              return sendWithKey(repairedKey);
+            }
+          }
         }
 
-        return fetchImpl(finalTarget, {
-          ...init,
-          body: bodyRaw,
-          headers,
-          signal: init.signal ?? request?.signal,
-          redirect: "manual",
-        });
+        return firstResp;
       },
     };
   }
@@ -954,13 +1018,19 @@ export const Zx12Plugin = async (input = {}, options = {}) => {
       }
 
       if (id === "rotate-api-key") {
-        const user = await client.apiSelf();
+        const [user, groupsRaw] = await Promise.all([
+          client.apiSelf(),
+          client.apiGroups().catch(() => null),
+        ]);
+        const pools = groupsRaw ? normalizePools(groupsRaw) : null;
         const tokRes = await ensureActiveRelayTokens({
           client,
           user,
           statusInfo,
+          pools,
           createKeysOnLogin: true,
-          cachedTokens: current?.metadata?.tokenCache || {},
+          repairStalePool: true,
+          cachedTokens: {},
         });
         if (!tokRes.primaryKey) {
           throw new Error("未能获取到可用的 sk- 模型密钥（请检查是否已达 3 个活跃令牌上限）");

@@ -641,6 +641,19 @@ export function create12ZxClient({
         method: "DELETE",
       });
     },
+    async updateTokenPool(token, boundPoolId = 0) {
+      return apiJson("/api/token", {
+        method: "PUT",
+        body: {
+          id: Number(token.id),
+          name: String(token.name || "magpie-auto").trim(),
+          concurrent_limit: Number(token.concurrent_limit) || 0,
+          models: String(token.models || "").trim(),
+          bound_pool_id: Number(boundPoolId) || 0,
+          subnet: String(token.subnet || "").trim(),
+        },
+      });
+    },
     async growthCenter(page = 1) {
       const res = await apiJson(`/api/user/growth-center?page=${Number(page) || 1}`);
       return res?.data ?? res;
