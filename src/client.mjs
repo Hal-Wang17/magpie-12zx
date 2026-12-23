@@ -196,9 +196,17 @@ export function create12ZxClient({
       if (currentAccessToken && !finalHeaders.Authorization) {
         finalHeaders.Authorization = currentAccessToken;
       }
+      if (method !== "GET" && method !== "HEAD") {
+        if (!finalHeaders.Origin) finalHeaders.Origin = origins.apiOrigin;
+        if (!finalHeaders.Referer) finalHeaders.Referer = `${origins.apiOrigin}/`;
+      }
     } else if (target === "main") {
       if (currentMainCookie && !finalHeaders.Cookie) {
         finalHeaders.Cookie = currentMainCookie;
+      }
+      if (method !== "GET" && method !== "HEAD") {
+        if (!finalHeaders.Origin) finalHeaders.Origin = origins.mainOrigin;
+        if (!finalHeaders.Referer) finalHeaders.Referer = `${origins.mainOrigin}/`;
       }
     }
 
@@ -681,6 +689,13 @@ export function create12ZxClient({
       return mainJson("/api/user/exchange", {
         method: "POST",
         retries: 1,
+        headers: {
+          Origin: origins.mainOrigin,
+          Referer: `${origins.mainOrigin}/products/exchange`,
+          "Sec-Fetch-Site": "same-origin",
+          "Sec-Fetch-Mode": "cors",
+          "Sec-Fetch-Dest": "empty",
+        },
         body: {
           id: "public-ai",
           points: intPoints,

@@ -174,6 +174,12 @@ test("full daily lifecycle: silent OIDC first_login + daily check-in + strict fo
         });
       }
       if (u.pathname === "/api/user/exchange" && method === "POST") {
+        // Verify CSRF same-origin headers required by www.12zx.net
+        const reqOrigin = init.headers?.Origin || init.headers?.origin || "";
+        const reqReferer = init.headers?.Referer || init.headers?.referer || "";
+        assert.equal(reqOrigin, "https://www.12zx.net");
+        assert.equal(reqReferer, "https://www.12zx.net/products/exchange");
+
         const body = JSON.parse(init.body);
         seenExchangePayloads.push(body);
         // Verify strict 5-key Zod schema!
